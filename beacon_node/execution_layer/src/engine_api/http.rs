@@ -814,6 +814,7 @@ impl HttpJsonRpc {
             new_payload_request_deneb.parent_beacon_block_root,
         ]);
 
+        let start = std::time::Instant::now();
         let response: JsonPayloadStatusV1 = self
             .rpc_request(
                 ENGINE_NEW_PAYLOAD_V3,
@@ -821,6 +822,20 @@ impl HttpJsonRpc {
                 ENGINE_NEW_PAYLOAD_TIMEOUT * self.execution_timeout_multiplier,
             )
             .await?;
+        let lat = start.elapsed();
+        let block_num = new_payload_request_deneb.execution_payload.block_number;
+
+        tracing::info!(
+            "[WITNESS_BENCH] CL Round-Trip Latency: {:?} (Block {})",
+            lat, block_num
+        );
+
+        if let Some(serde_json::Value::String(hex_str)) = &response.witness {
+            tracing::info!(
+                "[WITNESS_BENCH] CL Received Witness Size: {} bytes (Block {})",
+                hex_str.len() / 2, block_num
+            );
+        }
 
         Ok(response.into())
     }
@@ -843,6 +858,7 @@ impl HttpJsonRpc {
                 .get_execution_requests_list(),
         ]);
 
+        let start = std::time::Instant::now();
         let response: JsonPayloadStatusV1 = self
             .rpc_request(
                 ENGINE_NEW_PAYLOAD_V4,
@@ -850,6 +866,20 @@ impl HttpJsonRpc {
                 ENGINE_NEW_PAYLOAD_TIMEOUT * self.execution_timeout_multiplier,
             )
             .await?;
+        let lat = start.elapsed();
+        let block_num = new_payload_request_electra.execution_payload.block_number;
+
+        tracing::info!(
+            "[WITNESS_BENCH] CL Round-Trip Latency: {:?} (Block {})",
+            lat, block_num
+        );
+
+        if let Some(serde_json::Value::String(hex_str)) = &response.witness {
+            tracing::info!(
+                "[WITNESS_BENCH] CL Received Witness Size: {} bytes (Block {})",
+                hex_str.len() / 2, block_num
+            );
+        }
 
         Ok(response.into())
     }
@@ -872,6 +902,7 @@ impl HttpJsonRpc {
                 .get_execution_requests_list(),
         ]);
 
+        let start = std::time::Instant::now();
         let response: JsonPayloadStatusV1 = self
             .rpc_request(
                 ENGINE_NEW_PAYLOAD_V4,
@@ -879,6 +910,20 @@ impl HttpJsonRpc {
                 ENGINE_NEW_PAYLOAD_TIMEOUT * self.execution_timeout_multiplier,
             )
             .await?;
+        let lat = start.elapsed();
+        let block_num = new_payload_request_fulu.execution_payload.block_number;
+
+        tracing::info!(
+            "[WITNESS_BENCH] CL Round-Trip Latency: {:?} (Block {})",
+            lat, block_num
+        );
+
+        if let Some(serde_json::Value::String(hex_str)) = &response.witness {
+            tracing::info!(
+                "[WITNESS_BENCH] CL Received Witness Size: {} bytes (Block {})",
+                hex_str.len() / 2, block_num
+            );
+        }
 
         Ok(response.into())
     }
@@ -901,6 +946,7 @@ impl HttpJsonRpc {
                 .get_execution_requests_list(),
         ]);
 
+        let start = std::time::Instant::now();
         let response: JsonPayloadStatusV1 = self
             .rpc_request(
                 ENGINE_NEW_PAYLOAD_V4,
@@ -908,6 +954,20 @@ impl HttpJsonRpc {
                 ENGINE_NEW_PAYLOAD_TIMEOUT * self.execution_timeout_multiplier,
             )
             .await?;
+        let lat = start.elapsed();
+        let block_num = new_payload_request_gloas.execution_payload.block_number;
+
+        tracing::info!(
+            "[WITNESS_BENCH] CL Round-Trip Latency: {:?} (Block {})",
+            lat, block_num
+        );
+
+        if let Some(serde_json::Value::String(hex_str)) = &response.witness {
+            tracing::info!(
+                "[WITNESS_BENCH] CL Received Witness Size: {} bytes (Block {})",
+                hex_str.len() / 2, block_num
+            );
+        }
 
         Ok(response.into())
     }
@@ -2044,6 +2104,7 @@ mod test {
                             status: PayloadStatusV1Status::Valid,
                             latest_valid_hash: Some(ExecutionBlockHash::zero()),
                             validation_error: Some(String::new()),
+                            witness: None,
                         },
                         payload_id:
                             Some(str_to_payload_id("0xa247243752eb10b4")),
@@ -2183,6 +2244,7 @@ mod test {
                             status: PayloadStatusV1Status::Valid,
                             latest_valid_hash: Some(ExecutionBlockHash::from_str("0x3559e851470f6e7bbed1db474980683e8c315bfce99b2a6ef47c057c04de7858").unwrap()),
                             validation_error: Some(String::new()),
+                            witness: None,
                         }
                     );
                 },
@@ -2246,6 +2308,7 @@ mod test {
                             status: PayloadStatusV1Status::Valid,
                             latest_valid_hash: Some(ExecutionBlockHash::zero()),
                             validation_error: Some(String::new()),
+                            witness: None,
                         },
                         payload_id: None,
                     });

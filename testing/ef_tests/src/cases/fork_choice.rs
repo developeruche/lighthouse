@@ -80,6 +80,7 @@ pub struct PayloadStatus {
     status: JsonPayloadStatusV1Status,
     latest_valid_hash: Option<ExecutionBlockHash>,
     validation_error: Option<String>,
+            witness: None,
 }
 
 impl From<PayloadStatus> for PayloadStatusV1 {
@@ -88,6 +89,7 @@ impl From<PayloadStatus> for PayloadStatusV1 {
             status: status.status.into(),
             latest_valid_hash: status.latest_valid_hash,
             validation_error: status.validation_error,
+            witness: None,
         }
     }
 }
