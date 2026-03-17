@@ -323,6 +323,10 @@ pub fn get_config<E: EthSpec>(
     // Set config values from parse values.
     el_config.secret_file = Some(secret_file.clone());
     el_config.execution_endpoint = Some(execution_endpoint.clone());
+    
+    if let Some(zkengine_endpoint) = cli_args.get_one::<String>("zkengine-url") {
+        el_config.zkengine_url = Some(parse_only_one_value(zkengine_endpoint, SensitiveUrl::parse, "--zkengine-url")?);
+    }
     el_config.suggested_fee_recipient =
         clap_utils::parse_optional(cli_args, "suggested-fee-recipient")?;
     el_config.jwt_id = clap_utils::parse_optional(cli_args, "execution-jwt-id")?;

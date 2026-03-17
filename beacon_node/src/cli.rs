@@ -823,6 +823,15 @@ pub fn cli_app() -> Command {
                 .display_order(0)
         )
         .arg(
+            Arg::new("zkengine-url")
+                .long("zkengine-url")
+                .value_name("ZKENGINE-URL")
+                .help("Server endpoint for an execution layer zkengine SSZ-authenticated \
+                       REST connection. Used for highly efficient execution payload operations.")
+                .action(ArgAction::Set)
+                .display_order(0)
+        )
+        .arg(
             Arg::new("execution-jwt")
                 .long("execution-jwt")
                 .value_name("EXECUTION-JWT")

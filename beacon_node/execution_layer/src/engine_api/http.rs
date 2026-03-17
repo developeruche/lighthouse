@@ -8,6 +8,7 @@ use reqwest::header::CONTENT_TYPE;
 use sensitive_url::SensitiveUrl;
 use serde::de::DeserializeOwned;
 use serde_json::json;
+use ssz::Encode;
 use std::collections::HashSet;
 use std::sync::LazyLock;
 use tokio::sync::Mutex;
@@ -599,9 +600,38 @@ impl<T: Clone> CachedResponse<T> {
     }
 }
 
+use ssz_derive::{Decode, Encode};
+use ssz_types::{typenum, VariableList};
+use types::{ExecutionPayloadDeneb, ExecutionPayloadElectra, Hash256};
+
+#[derive(Encode)]
+pub struct ZkenginePayloadRequestV3<E: EthSpec> {
+    pub payload: ExecutionPayloadDeneb<E>,
+    pub expected_blob_versioned_hashes: VariableList<Hash256, typenum::U4096>,
+    pub parent_beacon_block_root: Hash256,
+}
+
+#[derive(Encode)]
+pub struct ZkenginePayloadRequestV4<E: EthSpec> {
+    pub payload: ExecutionPayloadElectra<E>,
+    pub expected_blob_versioned_hashes: VariableList<Hash256, typenum::U4096>,
+    pub parent_beacon_block_root: Hash256,
+    pub execution_requests: VariableList<VariableList<u8, typenum::U1073741824>, typenum::U64>,
+}
+
+#[derive(Decode)]
+pub struct ZkenginePayloadResponse {
+    pub status: u8,
+    pub latest_valid_hash: VariableList<u8, typenum::U32>,
+    pub validation_error: VariableList<u8, typenum::U1073741824>,
+    pub witness: VariableList<u8, typenum::U1073741824>,
+}
+
+
 pub struct HttpJsonRpc {
     pub client: Client,
     pub url: SensitiveUrl,
+    pub zkengine_url: Option<SensitiveUrl>,
     pub execution_timeout_multiplier: u32,
     pub engine_capabilities_cache: Mutex<Option<CachedResponse<EngineCapabilities>>>,
     pub engine_version_cache: Mutex<Option<CachedResponse<Vec<ClientVersionV1>>>>,
@@ -616,6 +646,7 @@ impl HttpJsonRpc {
         Ok(Self {
             client: Client::builder().build()?,
             url,
+            zkengine_url: None,
             execution_timeout_multiplier: execution_timeout_multiplier.unwrap_or(1),
             engine_capabilities_cache: Mutex::new(None),
             engine_version_cache: Mutex::new(None),
@@ -625,12 +656,14 @@ impl HttpJsonRpc {
 
     pub fn new_with_auth(
         url: SensitiveUrl,
+        zkengine_url: Option<SensitiveUrl>,
         auth: Auth,
         execution_timeout_multiplier: Option<u32>,
     ) -> Result<Self, Error> {
         Ok(Self {
             client: Client::builder().build()?,
             url,
+            zkengine_url,
             execution_timeout_multiplier: execution_timeout_multiplier.unwrap_or(1),
             engine_capabilities_cache: Mutex::new(None),
             engine_version_cache: Mutex::new(None),
@@ -707,6 +740,86 @@ impl HttpJsonRpc {
             Some(false) => Ok(()),
             _ => Err(Error::IsSyncing),
         }
+    }
+
+    async fn send_zkengine_request(
+        &self,
+        zk_url: &SensitiveUrl,
+        ssz_bytes: Vec<u8>,
+        endpoint: &str,
+    ) -> Result<PayloadStatusV1, Error> {
+        use ssz::Decode;
+        let mut request_url = zk_url.expose_full().clone();
+        request_url.set_path(endpoint);
+        
+        let mut request = self
+            .client
+            .post(request_url)
+            .timeout(ENGINE_NEW_PAYLOAD_TIMEOUT * self.execution_timeout_multiplier)
+            .header(CONTENT_TYPE, "application/octet-stream")
+            .body(ssz_bytes);
+
+        if let Some(auth) = &self.auth {
+            request = request.bearer_auth(auth.generate_token()?);
+        }
+
+        let start = std::time::Instant::now();
+        let response = request.send().await?.error_for_status()?;
+        let response_bytes = response.bytes().await?;
+        let lat = start.elapsed();
+        
+        tracing::info!(
+            "[WITNESS_BENCH] CL Received Zkengine Response | Round-Trip Latency: {:?}",
+            lat
+        );
+
+        let zk_res = ZkenginePayloadResponse::from_ssz_bytes(&response_bytes)
+            .map_err(|e| Error::BadResponse(format!("Failed to decode zkengine response: {:?}", e)))?;
+
+        if !zk_res.witness.is_empty() {
+            tracing::info!(
+                "[WITNESS_BENCH] CL zkengine Received Witness Size: {} bytes",
+                zk_res.witness.as_ssz_bytes().len()
+            );
+        }
+
+        let status = match zk_res.status {
+            0 => crate::engine_api::PayloadStatusV1Status::Valid,
+            1 => crate::engine_api::PayloadStatusV1Status::Invalid,
+            2 => crate::engine_api::PayloadStatusV1Status::Syncing,
+            3 => crate::engine_api::PayloadStatusV1Status::Accepted,
+            4 => crate::engine_api::PayloadStatusV1Status::InvalidBlockHash,
+            _ => crate::engine_api::PayloadStatusV1Status::Invalid,
+        };
+
+        let latest_valid_hash = if zk_res.latest_valid_hash.is_empty() {
+            None
+        } else {
+            let mut arr = [0u8; 32];
+            let len = std::cmp::min(32, zk_res.latest_valid_hash.len());
+            arr[..len].copy_from_slice(&zk_res.latest_valid_hash[..len]);
+            Some(types::ExecutionBlockHash(Hash256::from(arr)))
+        };
+
+        let validation_error = if zk_res.validation_error.is_empty() {
+            None
+        } else {
+            Some(String::from_utf8_lossy(&zk_res.validation_error).into_owned())
+        };
+
+        let witness = if zk_res.witness.is_empty() {
+            None
+        } else {
+            // Encode binary to hex string and construct serde_json::Value
+            Some(serde_json::Value::String(format!("0x{}", hex::encode(&*zk_res.witness))))
+        };
+
+        Ok(PayloadStatusV1 {
+            status,
+            latest_valid_hash,
+            validation_error,
+            witness,
+        })
     }
 
     pub async fn get_blobs_v1<E: EthSpec>(
@@ -803,6 +916,21 @@ impl HttpJsonRpc {
         &self,
         new_payload_request_deneb: NewPayloadRequestDeneb<'_, E>,
     ) -> Result<PayloadStatusV1, Error> {
+        if let Some(zk_url) = &self.zkengine_url {
+            let mut v_hashes = Vec::new();
+            for vh in &new_payload_request_deneb.versioned_hashes {
+                v_hashes.push(Hash256::from_slice(vh.as_ref()));
+            }
+            let expected_blob_versioned_hashes = VariableList::new(v_hashes)
+                .map_err(|e| Error::BadResponse(format!("Failed to create VariableList for versioned hashes: {:?}", e)))?;
+            let zk_req = ZkenginePayloadRequestV3 {
+                payload: new_payload_request_deneb.execution_payload.clone(),
+                expected_blob_versioned_hashes,
+                parent_beacon_block_root: new_payload_request_deneb.parent_beacon_block_root,
+            };
+            return self.send_zkengine_request(zk_url, ssz::Encode::as_ssz_bytes(&zk_req), "new-payload-v3").await;
+        }
+
         let params = json!([
             JsonExecutionPayload::Deneb(
                 new_payload_request_deneb
@@ -844,6 +972,31 @@ impl HttpJsonRpc {
         &self,
         new_payload_request_electra: NewPayloadRequestElectra<'_, E>,
     ) -> Result<PayloadStatusV1, Error> {
+        if let Some(zk_url) = &self.zkengine_url {
+            let mut v_hashes = Vec::new();
+            for vh in &new_payload_request_electra.versioned_hashes {
+                v_hashes.push(Hash256::from_slice(vh.as_ref()));
+            }
+            let expected_blob_versioned_hashes = VariableList::new(v_hashes)
+                .map_err(|e| Error::BadResponse(format!("Failed to create VariableList for versioned hashes: {:?}", e)))?;
+            
+            let mut reqs = Vec::new();
+            for req in new_payload_request_electra.execution_requests.get_execution_requests_list() {
+                reqs.push(VariableList::new(req.to_vec())
+                    .map_err(|e| Error::BadResponse(format!("Failed to create VariableList for request: {:?}", e)))?);
+            }
+            let execution_requests = VariableList::new(reqs)
+                .map_err(|e| Error::BadResponse(format!("Failed to create VariableList for requests: {:?}", e)))?;
+
+            let zk_req = ZkenginePayloadRequestV4 {
+                payload: new_payload_request_electra.execution_payload.clone(),
+                expected_blob_versioned_hashes,
+                parent_beacon_block_root: new_payload_request_electra.parent_beacon_block_root,
+                execution_requests,
+            };
+            return self.send_zkengine_request(zk_url, ssz::Encode::as_ssz_bytes(&zk_req), "new-payload-v4").await;
+        }
+
         let params = json!([
             JsonExecutionPayload::Electra(
                 new_payload_request_electra
@@ -1554,8 +1707,8 @@ mod test {
                 let echo_auth =
                     Auth::new(JwtKey::from_slice(&DEFAULT_JWT_SECRET).unwrap(), None, None);
                 (
-                    Arc::new(HttpJsonRpc::new_with_auth(rpc_url, rpc_auth, None).unwrap()),
-                    Arc::new(HttpJsonRpc::new_with_auth(echo_url, echo_auth, None).unwrap()),
+                    Arc::new(HttpJsonRpc::new_with_auth(rpc_url, None, rpc_auth, None).unwrap()),
+                    Arc::new(HttpJsonRpc::new_with_auth(echo_url, None, echo_auth, None).unwrap()),
                 )
             } else {
                 (
